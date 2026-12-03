@@ -19,7 +19,7 @@ Important logic:
         corrected > threshold
 
 Required packages:
-    pip install numpy pandas opencv-python scikit-image scipy matplotlib
+    pip install .
 """
 
 from __future__ import annotations
@@ -606,26 +606,39 @@ def save_qc_panel(
 # -----------------------------------------------------------------------------
 
 
-def process_single_image(
+@dataclass(frozen=True)
+class ImageAnalysisResult:
+    """A completed frame can succeed with zero eligible detections."""
+
+    measurements: pd.DataFrame
+    labeled_count: int
+    error: str | None = None
+
+    @property
+    def excluded_count(self) -> int:
+        return self.labeled_count - len(self.measurements)
+
+
+def process_completed_image(
     image_path: Path,
     folder_output_dir: Path,
     qc_output_dir: Path,
     image_index: int,
     folder_name: str,
     cfg: AnalysisConfig,
-) -> pd.DataFrame:
-    """Process one image and return a DataFrame with particle measurements."""
+) -> ImageAnalysisResult:
+    """Process a finished file using the same measurements as offline analysis."""
     image_bgr = cv2.imread(str(image_path))
 
     if image_bgr is None:
         print(f"Could not open image: {image_path}")
-        return pd.DataFrame()
+        return ImageAnalysisResult(pd.DataFrame(), 0, "unreadable_image")
 
     try:
         crop_bgr = safe_crop(image_bgr, cfg)
     except ValueError as exc:
         print(f"Skipping {image_path.name}: {exc}")
-        return pd.DataFrame()
+        return ImageAnalysisResult(pd.DataFrame(), 0, f"invalid_crop: {exc}")
 
     gray = convert_to_gray(crop_bgr)
     corrected = background_correct(gray, cfg)
@@ -675,7 +688,22 @@ def process_single_image(
         qc_path = qc_output_dir / f"qc_{image_index:03d}_{image_path.stem}.png"
         save_qc_panel(crop_bgr, gray, corrected, enhanced, mask, labels, qc_path)
 
-    return df
+    labeled_count = int(labels.max())
+    return ImageAnalysisResult(df, labeled_count)
+
+
+def process_single_image(
+    image_path: Path,
+    folder_output_dir: Path,
+    qc_output_dir: Path,
+    image_index: int,
+    folder_name: str,
+    cfg: AnalysisConfig,
+) -> pd.DataFrame:
+    """Preserve the offline caller's DataFrame return value."""
+    return process_completed_image(
+        image_path, folder_output_dir, qc_output_dir, image_index, folder_name, cfg
+    ).measurements
 
 
 def process_image_folder(
